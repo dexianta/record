@@ -6,6 +6,16 @@
         <description>Updates for Record.</description>
         <language>en</language>
         <item>
+            <title>0.2.1</title>
+            <pubDate>Mon, 28 Dec 2026 12:02:32 +0100</pubDate>
+            <link>https://github.com/dexianta/record</link>
+            <sparkle:version>22</sparkle:version>
+            <sparkle:shortVersionString>0.2.1</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/dexianta/record/releases/download/v0.2.1/record-0.2.1.zip" length="3490392" type="application/octet-stream" sparkle:edSignature="RLzEOeQIzbt9JyGPxJQKagQ1fwGClJfpGH1sBRGmKpWCPcmd99lv66K8Mx3M+N62NX//VyeiY1paYQMrTyfqDw=="/>
+        </item>
+        <item>
             <title>0.2.0</title>
             <pubDate>Mon, 28 Dec 2026 11:18:19 +0100</pubDate>
             <link>https://github.com/dexianta/record</link>
@@ -24,16 +34,6 @@
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <enclosure url="https://github.com/dexianta/record/releases/download/v0.1.4/record-0.1.4.zip" length="3484373" type="application/octet-stream" sparkle:edSignature="67iacDIl50XCfTdvSL2zLc841DQTk+BCSwtooboOIkkQgzkf5Wj+CCd3/4pq286jNI3kRV5eySnVvBUnVy/qBQ=="/>
-        </item>
-        <item>
-            <title>0.1.3</title>
-            <pubDate>Tue, 18 Aug 2026 23:39:52 +0200</pubDate>
-            <link>https://github.com/dexianta/record</link>
-            <sparkle:version>16</sparkle:version>
-            <sparkle:shortVersionString>0.1.3</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/dexianta/record/releases/download/v0.1.3/record-0.1.3.zip" length="3486003" type="application/octet-stream" sparkle:edSignature="yUwR4bbEL0TTJrnBhoS8Fdro5aSXpgVggQ4xQaLKJISsxVAF8SVF/WC+pipufBVBUUL8twFRQj20Zgpu5hjuCQ=="/>
         </item>
     </channel>
 </rss>
