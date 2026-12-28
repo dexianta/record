@@ -38,9 +38,17 @@ fi
 export SWIFTPM_MODULECACHE_OVERRIDE="$BUILD_DIR/ModuleCache"
 export CLANG_MODULE_CACHE_PATH="$BUILD_DIR/ModuleCache"
 
+SWIFT_BUILD_ARGS=()
+DEVELOPER_DIR_PATH="$(xcode-select -p 2>/dev/null || true)"
+if [[ "$DEVELOPER_DIR_PATH" == "/Library/Developer/CommandLineTools" ]] \
+    && [[ ! -e "$DEVELOPER_DIR_PATH/usr/lib/swift/host/plugins/libSwiftUIMacros.dylib" ]] \
+    && [[ -d "$DEVELOPER_DIR_PATH/SDKs/MacOSX26.sdk" ]]; then
+    SWIFT_BUILD_ARGS+=(--sdk "$DEVELOPER_DIR_PATH/SDKs/MacOSX26.sdk" --build-system native)
+fi
+
 mkdir -p "$SWIFTPM_MODULECACHE_OVERRIDE" "$DIST_DIR"
-swift build --package-path "$PROJECT_DIR" --scratch-path "$BUILD_DIR" -c release --product "$EXECUTABLE_NAME"
-BIN_DIR="$(swift build --package-path "$PROJECT_DIR" --scratch-path "$BUILD_DIR" -c release --show-bin-path)"
+swift build --package-path "$PROJECT_DIR" --scratch-path "$BUILD_DIR" "${SWIFT_BUILD_ARGS[@]}" -c release --product "$EXECUTABLE_NAME"
+BIN_DIR="$(swift build --package-path "$PROJECT_DIR" --scratch-path "$BUILD_DIR" "${SWIFT_BUILD_ARGS[@]}" -c release --show-bin-path)"
 
 test -x "$BIN_DIR/$EXECUTABLE_NAME"
 "$BIN_DIR/$EXECUTABLE_NAME" --self-check

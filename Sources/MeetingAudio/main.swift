@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Darwin
 import Foundation
+import ScreenCaptureKit
 
 enum SingleInstanceLockError: Error {
     case held
@@ -20,7 +21,7 @@ final class SingleInstanceLock {
             .appendingPathComponent(name)
             .path
         let descriptor = path.withCString {
-            Darwin.open($0, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+            Darwin.open($0, O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR)
         }
         guard descriptor >= 0 else { throw SingleInstanceLockError.system(errno) }
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
@@ -63,6 +64,13 @@ func activateExistingRecord(waitingUpTo timeout: TimeInterval) -> Bool {
 }
 
 enum SelfCheckError: Error {
+    case captureSourcesTimeout
+    case captureSourcesCancellation
+    case captureErrorNormalization
+    case relaunchHelperSpec
+    case asyncTimeout
+    case fullyPausedExport
+    case clipboardAndPath
     case silentAudio
     case transcriptionAudio
     case transcriptionCancellation
@@ -97,6 +105,113 @@ if let index = CommandLine.arguments.firstIndex(of: "--transcription-self-check"
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
+            try await Task { @MainActor in
+                var lateCompletion: ((Result<SCShareableContent, Error>) -> Void)?
+                let clock = ContinuousClock()
+                let began = clock.now
+                do {
+                    _ = try await MeetingRecorder.loadCaptureSources(timeoutNanoseconds: 20_000_000) {
+                        lateCompletion = $0
+                    }
+                    throw SelfCheckError.captureSourcesTimeout
+                } catch RecorderError.captureSourcesTimedOut {
+                    guard began.duration(to: clock.now) < .seconds(1) else {
+                        throw SelfCheckError.captureSourcesTimeout
+                    }
+                }
+                // A late macOS response must not resume the continuation twice.
+                lateCompletion?(.failure(RecorderError.noDisplay))
+                await Task.yield()
+                do {
+                    _ = try await MeetingRecorder.loadCaptureSources {
+                        $0(.failure(RecorderError.systemAudioDenied))
+                    }
+                    throw SelfCheckError.captureSourcesTimeout
+                } catch RecorderError.systemAudioDenied {
+                    // Preserve the original permission error rather than waiting for the timeout.
+                }
+                // ScreenCaptureKit userDeclined (-3801) maps to RecorderError.systemAudioDenied,
+                // while missingEntitlements (-3803) stays a configuration error.
+                do {
+                    let declined = NSError(
+                        domain: SCStreamErrorDomain,
+                        code: SCStreamError.userDeclined.rawValue
+                    )
+                    _ = try await MeetingRecorder.loadCaptureSources {
+                        $0(.failure(declined))
+                    }
+                    throw SelfCheckError.captureErrorNormalization
+                } catch RecorderError.systemAudioDenied {
+                    // Expected mapping.
+                }
+                do {
+                    let missingEntitlements = NSError(
+                        domain: SCStreamErrorDomain,
+                        code: SCStreamError.missingEntitlements.rawValue
+                    )
+                    _ = try await MeetingRecorder.loadCaptureSources {
+                        $0(.failure(missingEntitlements))
+                    }
+                    throw SelfCheckError.captureErrorNormalization
+                } catch RecorderError.systemAudioDenied {
+                    throw SelfCheckError.captureErrorNormalization
+                } catch let error as NSError
+                    where error.domain == SCStreamErrorDomain
+                        && error.code == SCStreamError.missingEntitlements.rawValue {
+                    // Preserve configuration errors separately from user permission denial.
+                }
+                let relaunchSpec = AppRelauncher.helperSpec(
+                    waitingForPID: 4242,
+                    reopenAppPath: "/Applications/Record.app",
+                    resetScreenCaptureBundleID: "com.local.MeetingAudio"
+                )
+                guard relaunchSpec.executable.path == "/bin/sh",
+                      relaunchSpec.arguments.count == 8,
+                      relaunchSpec.arguments[3] == "4242",
+                      relaunchSpec.arguments[4] == "/Applications/Record.app",
+                      relaunchSpec.arguments[5] == "com.local.MeetingAudio",
+                      relaunchSpec.arguments[6] == AppRelauncher.requestSystemAudioArgument,
+                      relaunchSpec.arguments[7] == AppRelauncher.permissionResetFailedArgument else {
+                    throw SelfCheckError.relaunchHelperSpec
+                }
+                // Cancelling a hung lookup resolves promptly with CancellationError.
+                let cancelBegan = clock.now
+                let cancellable = Task { @MainActor in
+                    _ = try await MeetingRecorder.loadCaptureSources(timeoutNanoseconds: 8_000_000_000) { _ in }
+                }
+                try? await Task.sleep(nanoseconds: 20_000_000)
+                cancellable.cancel()
+                do {
+                    _ = try await cancellable.value
+                    throw SelfCheckError.captureSourcesCancellation
+                } catch is CancellationError {
+                    guard cancelBegan.duration(to: clock.now) < .seconds(1) else {
+                        throw SelfCheckError.captureSourcesCancellation
+                    }
+                }
+            }.value
+
+            // Verify AsyncTimeout.run succeeds normally and times out hung operations.
+            let immediateValue = try await AsyncTimeout.run(
+                nanoseconds: 1_000_000_000,
+                timeoutError: RecorderError.recordingStartTimedOut
+            ) {
+                42
+            }
+            guard immediateValue == 42 else { throw SelfCheckError.asyncTimeout }
+            do {
+                _ = try await AsyncTimeout.run(
+                    nanoseconds: 20_000_000,
+                    timeoutError: RecorderError.recordingStopTimedOut
+                ) {
+                    try await Task.sleep(nanoseconds: 5_000_000_000)
+                    return 1
+                }
+                throw SelfCheckError.asyncTimeout
+            } catch RecorderError.recordingStopTimedOut {
+                // Expected timeout.
+            }
+
             let lockName = "Record-self-check-\(UUID().uuidString).lock"
             let lock = try SingleInstanceLock.acquire(named: lockName)
             do {
@@ -208,12 +323,51 @@ if let index = CommandLine.arguments.firstIndex(of: "--transcription-self-check"
                     "short pause: baseline \(baselineDuration), got \(shortTrimmedDuration)"
                 )
             }
+            let fullPause = CMTimeRange(
+                start: .zero,
+                duration: CMTime(seconds: singleDuration + 1, preferredTimescale: 48_000)
+            )
+            let fullPausedOutput = directory.appendingPathComponent("fully-paused-self-check.m4a")
+            do {
+                try await AudioExporter.export(
+                    from: input,
+                    excluding: [fullPause],
+                    to: fullPausedOutput
+                )
+                throw SelfCheckError.fullyPausedExport
+            } catch RecorderError.recordingWasFullyPaused {
+                // Expected when all audio was paused.
+            }
+
             let tracks = try await trimmedAsset.loadTracks(withMediaType: .audio)
             guard !tracks.isEmpty else { throw RecorderError.noAudioTrack }
             let videoTracks = try await trimmedAsset.loadTracks(withMediaType: .video)
             guard videoTracks.isEmpty else { throw SelfCheckError.unexpectedVideo }
             let browserFiles = try await MainActor.run {
-                try MeetingRecorder().recordedFiles(in: directory)
+                let recorder = MeetingRecorder()
+                let homeSample = FileManager.default.homeDirectoryForCurrentUser
+                    .appendingPathComponent("Library/Application Support/Meeting Audio/Recordings")
+                guard MeetingRecorder.displayPath(for: homeSample)
+                    == "~/Library/Application Support/Meeting Audio/Recordings" else {
+                    throw SelfCheckError.clipboardAndPath
+                }
+
+                let testPasteboard = NSPasteboard.withUniqueName()
+                defer { testPasteboard.releaseGlobally() }
+                recorder.copyPathToClipboard(output, pasteboard: testPasteboard)
+                guard testPasteboard.string(forType: .string) == output.standardizedFileURL.path else {
+                    throw SelfCheckError.clipboardAndPath
+                }
+                guard recorder.copyFileToClipboard(output, pasteboard: testPasteboard),
+                      testPasteboard.string(forType: .fileURL) == output.standardizedFileURL.absoluteString,
+                      let filenames = testPasteboard.propertyList(
+                          forType: NSPasteboard.PasteboardType("NSFilenamesPboardType")
+                      ) as? [String],
+                      filenames.first == output.standardizedFileURL.path else {
+                    throw SelfCheckError.clipboardAndPath
+                }
+
+                return try recorder.recordedFiles(in: directory)
             }
             guard browserFiles.contains(where: {
                 $0.url.lastPathComponent == output.lastPathComponent
@@ -223,7 +377,7 @@ if let index = CommandLine.arguments.firstIndex(of: "--transcription-self-check"
             }) else {
                 throw SelfCheckError.recordingBrowser
             }
-            print("Single-instance, audio-only export, pause-trim, level-meter, transcription-audio, and file-browser self-check passed")
+            print("Capture-source timeout/cancellation, error-mapping, async-timeout, clipboard/path, single-instance, audio-only export, pause-trim, level-meter, transcription-audio, and file-browser self-check passed")
             exit(EXIT_SUCCESS)
         } catch {
             FileHandle.standardError.write(Data("Audio export self-check failed: \(error)\n".utf8))

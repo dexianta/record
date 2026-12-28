@@ -64,6 +64,7 @@ struct WhisperModel: Identifiable, Hashable {
 
 enum TranscriptionError: LocalizedError {
     case insufficientDiskSpace
+    case httpDownloadFailed(Int)
     case invalidDownload
     case modelLoadFailed
     case audioConversionFailed(String)
@@ -75,6 +76,8 @@ enum TranscriptionError: LocalizedError {
         switch self {
         case .insufficientDiskSpace:
             return "There is not enough free space for the selected model."
+        case .httpDownloadFailed(let code):
+            return "The transcription model download failed (HTTP \(code))."
         case .invalidDownload:
             return "The transcription model download could not be verified."
         case .modelLoadFailed:
@@ -121,12 +124,14 @@ final class TranscriptionControl: @unchecked Sendable {
     }
 }
 
-private final class ModelDownload: NSObject, URLSessionDownloadDelegate {
+private final class ModelDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let destinationURL: URL
     private let progressHandler: (Double) -> Void
+    private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, Error>?
     private var moveError: Error?
     private var task: URLSessionDownloadTask?
+    private var isCancelled = false
     private lazy var session = URLSession(
         configuration: .default,
         delegate: self,
@@ -140,11 +145,18 @@ private final class ModelDownload: NSObject, URLSessionDownloadDelegate {
 
     func start(url: URL) async throws {
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                lock.lock()
+                if isCancelled {
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 self.continuation = continuation
-                let task = session.downloadTask(with: url)
-                self.task = task
-                task.resume()
+                let downloadTask = session.downloadTask(with: url)
+                self.task = downloadTask
+                lock.unlock()
+                downloadTask.resume()
             }
         } onCancel: {
             self.cancel()
@@ -152,7 +164,11 @@ private final class ModelDownload: NSObject, URLSessionDownloadDelegate {
     }
 
     func cancel() {
-        task?.cancel()
+        lock.lock()
+        isCancelled = true
+        let activeTask = task
+        lock.unlock()
+        activeTask?.cancel()
     }
 
     func urlSession(
@@ -163,7 +179,7 @@ private final class ModelDownload: NSObject, URLSessionDownloadDelegate {
         totalBytesExpectedToWrite: Int64
     ) {
         guard totalBytesExpectedToWrite > 0 else { return }
-        progressHandler(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
+        progressHandler(min(max(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite), 0), 1))
     }
 
     func urlSession(
@@ -171,11 +187,20 @@ private final class ModelDownload: NSObject, URLSessionDownloadDelegate {
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
+        if let response = downloadTask.response as? HTTPURLResponse,
+           !(200..<300).contains(response.statusCode) {
+            lock.lock()
+            moveError = TranscriptionError.httpDownloadFailed(response.statusCode)
+            lock.unlock()
+            return
+        }
         do {
             try? FileManager.default.removeItem(at: destinationURL)
             try FileManager.default.moveItem(at: location, to: destinationURL)
         } catch {
+            lock.lock()
             moveError = error
+            lock.unlock()
         }
     }
 
@@ -184,17 +209,18 @@ private final class ModelDownload: NSObject, URLSessionDownloadDelegate {
         task: URLSessionTask,
         didCompleteWithError error: Error?
     ) {
-        defer {
-            continuation = nil
-            self.task = nil
-            session.finishTasksAndInvalidate()
-        }
-        if let error {
-            continuation?.resume(throwing: error)
-        } else if let moveError {
-            continuation?.resume(throwing: moveError)
+        lock.lock()
+        let waiter = continuation
+        let finishError = error ?? moveError
+        continuation = nil
+        self.task = nil
+        lock.unlock()
+
+        session.finishTasksAndInvalidate()
+        if let finishError {
+            waiter?.resume(throwing: finishError)
         } else {
-            continuation?.resume()
+            waiter?.resume()
         }
     }
 }
@@ -306,7 +332,7 @@ enum LocalWhisper {
 
         // ponytail: one in-memory float per 16 kHz sample; stream chunks if multi-hour recordings become common.
         var samples: [Float] = []
-        if duration.isNumeric, duration.seconds > 0 {
+        if duration.isNumeric, duration.seconds.isFinite, duration.seconds > 0, duration.seconds < 24 * 3600 {
             samples.reserveCapacity(Int(duration.seconds * 16_000))
         }
         while let sampleBuffer = output.copyNextSampleBuffer() {
@@ -398,6 +424,7 @@ final class LocalTranscription: ObservableObject {
         isDownloading = true
         downloadProgress = 0
         status = "Preparing download…"
+        var activePartialURL: URL?
 
         do {
             let model = selectedModel
@@ -410,6 +437,7 @@ final class LocalTranscription: ObservableObject {
             }
 
             let partialURL = directory.appendingPathComponent(model.fileName + ".download")
+            activePartialURL = partialURL
             let download = ModelDownload(destinationURL: partialURL) { [weak self] progress in
                 Task { @MainActor in
                     self?.downloadProgress = progress
@@ -432,6 +460,7 @@ final class LocalTranscription: ObservableObject {
             let finalURL = directory.appendingPathComponent(model.fileName)
             try? FileManager.default.removeItem(at: finalURL)
             try FileManager.default.moveItem(at: partialURL, to: finalURL)
+            activePartialURL = nil
             for otherModel in models where otherModel.id != model.id {
                 try? FileManager.default.removeItem(
                     at: directory.appendingPathComponent(otherModel.fileName)
@@ -441,8 +470,7 @@ final class LocalTranscription: ObservableObject {
             downloadProgress = 1
             status = "\(model.name) model is ready."
         } catch {
-            if let partialURL = try? transcriptionDirectory()
-                .appendingPathComponent(selectedModel.fileName + ".download") {
+            if let partialURL = activePartialURL {
                 try? FileManager.default.removeItem(at: partialURL)
             }
             let wasCancelled = (error as? CancellationError) != nil

@@ -7,11 +7,11 @@ Download the latest Mac installer from [GitHub Releases](https://github.com/dexi
 ## macOS
 
 1. Open `dist/record.dmg` and drag **Record** to Applications.
-2. Open the app. Because this development build is ad-hoc signed rather than notarized, macOS may require right-clicking the app and choosing **Open**.
-3. Allow **Microphone** and **Screen & System Audio Recording** when macOS asks. Restart the app after granting Screen & System Audio access if the first attempt requests it.
+2. Open the app. Because this development build is ad-hoc signed rather than notarized, macOS may block the first launch; open **System Settings → Privacy & Security** and click **Open Anyway**.
+3. Allow **Microphone** and **Screen & System Audio Recording** when macOS asks, then click **Relaunch**. After updating an ad-hoc build, if the System Settings toggle looks stuck on, click **Reset & Relaunch** in Record to clear the stale entry and re-request permission cleanly.
 4. Choose **All system audio** or a running app, check the two level meters, then click **Record**. Pause/Resume creates one gap-free final file.
 
-Recordings are stored in:
+After stopping a recording, you can drag it directly into ChatGPT or other apps, copy the file (**⌘V**) or its path, or open **Recordings** to browse and transcribe past files. Recordings are stored in:
 
 ```text
 ~/Library/Application Support/Meeting Audio/Recordings
