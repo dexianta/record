@@ -2506,7 +2506,7 @@ struct LastSavedRecordingCard: View {
                 } label: {
                     Label(
                         copiedToken == "path" ? "Copied" : "Copy path",
-                        systemImage: copiedToken == "path" ? "checkmark" : "doc.on.doc"
+                        systemImage: copiedToken == "path" ? "checkmark" : "link"
                     )
                     .font(.caption2)
                 }
@@ -2629,7 +2629,7 @@ struct RecordingsView: View {
                 } label: {
                     Label(
                         copiedToken == "folder-path" ? "Copied" : "Copy path",
-                        systemImage: copiedToken == "folder-path" ? "checkmark" : "doc.on.doc"
+                        systemImage: copiedToken == "folder-path" ? "checkmark" : "link"
                     )
                     .font(.caption2)
                 }
@@ -2744,7 +2744,7 @@ struct RecordingsView: View {
                                 Image(
                                     systemName: copiedToken == pathCopyToken
                                         ? "checkmark"
-                                        : "doc.on.doc"
+                                        : "link"
                                 )
                                 .foregroundStyle(copiedToken == pathCopyToken ? .green : .secondary)
                             }
